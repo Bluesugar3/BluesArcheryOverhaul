@@ -30,6 +30,9 @@ namespace BluesArcheryOverhaul {
             rippleLength = volley.CreateEntry("RippleLength", 0.25f, description: "Seconds the full-volley ripple takes: every ghost head dips and returns, every shaft brightens and returns.");
             rippleBoost = volley.CreateEntry("RippleBoost", 1.6f, description: "Strength of the ripple: heads' glow progress dips to 1 / this, shafts brighten by this factor. 1 = no ripple.");
             hapticStrength = volley.CreateEntry("HapticStrength", 0.5f, description: "Strength (0 to 1) of the volley's pulses in your bow hand: 2 at the slide-out, one on every other ratchet ghost; Burst's rack pulses at 1.6 times this. 0 = none.");
+#if QUEST
+            questQuietSounds = volley.CreateEntry("QuestQuietSounds", true, description: "Quest: sounds the mod plays below full volume (a setting's Volume under 1) go through the game's AudioManager so they can be made quieter. Off = every one of them plays at full volume, as before 0.19.18.");
+#endif
             Cfg.Reloaded += Sparks.Forget;
         }
 
@@ -45,6 +48,10 @@ namespace BluesArcheryOverhaul {
         static readonly List<Pulse> pulses = new List<Pulse>();
         static readonly List<LaterSound> later = new List<LaterSound>();
         static bool loggedQuietFailure;
+#if QUEST
+        static MelonPreferences_Entry<bool>? questQuietSounds;
+        static bool questQuietTried, questQuietBroken;
+#endif
 
         /// <summary>Queues <paramref name="count"/> pulses of PulseSeconds on <paramref name="hand"/>, <paramref name="gap"/>
         /// seconds apart, the first now. Played by <see cref="Pump"/>.</summary>
@@ -83,10 +90,24 @@ namespace BluesArcheryOverhaul {
 #endif
                 if (am == null) { s.PlayAtPosition(at); return; }
 #if QUEST
-                // ponytail: on Quest a quiet sound plays at full volume. The game's "params" list is a plain argument there (left out
-                // it is null, where PC passes an empty one), and the mod making a game-side array to pass ended the game process
-                // (2026-11-22, Il.cs). Quieter sounds on Quest once that is understood.
-                AudioControl control = null!; s.PlayAtPosition(at);
+                // Quest: the game's "params" list is a plain argument there and is left out, so it is null (PC passes an empty one).
+                // No game-side array is made: the mod making one for this call ended the game process (2026-11-22, Il.cs). The Holy
+                // wind-up's hum (ChargeFx.StartHum) leaves it out the same way, on AudioManager.PlaySoundEffectOnObject. A throw
+                // switches the quiet path off for the run (every sound then plays at full volume, as before 0.19.18); [Volley]
+                // QuestQuietSounds = false switches it off without a rebuild if the call ever takes the game down.
+                if (questQuietBroken || questQuietSounds == null || !questQuietSounds.Value) { s.PlayAtPosition(at); return; }
+                AudioControl control;
+                bool first = !questQuietTried;
+                questQuietTried = true;
+                if (first) QuestWatch.Once("VolleyFx.PlayQuiet: AudioManager.PlaySoundEffectAt with no params (first quiet sound)");
+                try { am.PlaySoundEffectAt(s, at, null!, out control); }
+                catch (Exception e) {
+                    questQuietBroken = true;
+                    MelonLogger.Warning($"[Archery] Sound: Quest quiet sounds are off for this run: the game's PlaySoundEffectAt threw ({e.GetType().Name}: {e.Message}); every sound plays at full volume");
+                    s.PlayAtPosition(at);
+                    return;
+                }
+                if (first && Logs.Summary) MelonLogger.Msg($"[Archery] Sound: Quest quiet sounds: the first one played through the game's AudioManager ({(control != null ? "with a handle" : "NO handle: it plays at full volume")})");
 #else
                 am.PlaySoundEffectAt(s, at, null!, out AudioControl control);
 #endif
@@ -119,6 +140,9 @@ namespace BluesArcheryOverhaul {
 
         /// <summary>Every frame (Main.OnUpdate): plays the pulses and sounds that are due.</summary>
         internal static void Pump() {
+#if QUEST
+            Sparks.Tick();
+#endif
             if (pulses.Count == 0 && later.Count == 0) return;
             float now = Time.time;
             for (int i = pulses.Count - 1; i >= 0; i--) {
@@ -256,58 +280,150 @@ namespace BluesArcheryOverhaul {
             /// landing spark never searches in its frame. Nothing is emitted.</summary>
             internal static void Warm() { System(); }
 
+#if QUEST
+            // Quest's fade. Each emitter's sparks share one material copy, and every spark lives exactly Life (the older Emit takes the
+            // lifetime), so an emitter that only takes sparks for Window seconds can fade them all together: Tick lowers its
+            // material's colour from full at the batch's first spark to nothing Life later, as PC's colour-over-lifetime does per
+            // spark. Slots emitters cover a batch's Window + Life with one to spare; with every one busy the oldest is taken.
+            const int Slots = 7;
+            const float Window = Life / 5f;
+            static readonly ParticleSystem?[] slots = new ParticleSystem?[Slots];
+            static readonly Material?[] slotMaterials = new Material?[Slots];
+            static readonly float[] batchStart = new float[Slots], batchLast = new float[Slots];
+            static readonly bool[] live = new bool[Slots];
+            static int current = -1;
+            static bool emitted;   // a spark has gone out on Quest since the start (Tick's work starts then)
+            static int ColorId, TintId;   // set with the first material (no Unity call while the mod's settings are made)
+            static Color baseColor = Color.white, baseTint = Color.white;
+            static bool hasColor, hasTint;
+
+            /// <summary>A copy of <paramref name="m"/> on each emitter (its colour is the one Tick fades).</summary>
+            static void SlotMaterials(Material? m) {
+                ColorId = Shader.PropertyToID("_Color");
+                TintId = Shader.PropertyToID("_TintColor");
+                hasColor = m != null && m.HasProperty("_Color");
+                hasTint = m != null && m.HasProperty("_TintColor");
+                if (hasColor) baseColor = m!.GetColor("_Color");
+                if (hasTint) baseTint = m!.GetColor("_TintColor");
+                for (int i = 0; i < Slots; i++) {
+                    ParticleSystem? ps = slots[i];
+                    if (ps == null) continue;
+                    Material? old = slotMaterials[i];
+                    Material? copy = m != null ? new Material(m) { name = m.name + " (Archery sparks " + i + ")" } : null;
+                    slotMaterials[i] = copy;
+                    ps.GetComponent<ParticleSystemRenderer>().sharedMaterial = copy;
+                    if (old != null) UnityEngine.Object.Destroy(old);
+                    Fade(i, live[i] ? Alpha(i, Time.time) : 1f);
+                }
+                if (!hasColor && !hasTint) MelonLogger.Warning($"[Archery] Volley FX: the spark material '{(m != null ? m.name : "-")}' has no _Color or _TintColor; Quest sparks end without fading");
+            }
+
+            /// <summary>The emitter this frame's sparks go to: the current batch while it is younger than Window, else a free one.</summary>
+            static ParticleSystem? Slot() {
+                float now = Time.time;
+                if (current < 0 || now - batchStart[current] >= Window) {
+                    int pick = -1;
+                    for (int i = 0; i < Slots; i++) {
+                        if (slots[i] == null) continue;
+                        if (!live[i]) { pick = i; break; }
+                        if (pick < 0 || batchLast[i] < batchLast[pick]) pick = i;
+                    }
+                    if (pick < 0) return null;
+                    current = pick;
+                    batchStart[pick] = now;
+                    live[pick] = true;
+                    Fade(pick, 1f);
+                }
+                batchLast[current] = now;
+                emitted = true;
+                return slots[current];
+            }
+
+            static float Alpha(int i, float now) => Mathf.Clamp01(1f - (now - batchStart[i]) / Life);
+
+            static void Fade(int i, float a) {
+                Material? m = slotMaterials[i];
+                if (m == null) return;
+                if (hasColor) m.SetColor(ColorId, new Color(baseColor.r, baseColor.g, baseColor.b, baseColor.a * a));
+                if (hasTint) m.SetColor(TintId, new Color(baseTint.r, baseTint.g, baseTint.b, baseTint.a * a));
+            }
+
+            /// <summary>Every frame (VolleyFx.Pump): each live batch's colour, and a batch whose last spark has died is free again.</summary>
+            static readonly int T_Tick = Timing.Section("look VolleyFx.Sparks.Tick (Quest fade)");
+            internal static void Tick() {
+                if (!emitted) return;
+                using var _t = Timing.Begin(T_Tick);
+                float now = Time.time;
+                for (int i = 0; i < Slots; i++) {
+                    if (!live[i]) continue;
+                    if (now - batchLast[i] >= Life) { live[i] = false; if (i == current) current = -1; Fade(i, 1f); continue; }
+                    Fade(i, Alpha(i, now));
+                }
+            }
+#endif
+
             static readonly int T_System = Timing.Section("look VolleyFx.System (spark emitter)");
             static ParticleSystem? System() {
                 using var _t = Timing.Begin(T_System);
                 if (ApplicationManager.IsHeadless) return null;
                 if (system == null) {
-                    var go = new GameObject("ArcheryVolleySparks");
-                    UnityEngine.Object.DontDestroyOnLoad(go);
-                    ParticleSystem ps = go.AddComponent<ParticleSystem>();
-                    ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
-                    ParticleSystem.MainModule main = ps.main;
-                    main.loop = true;
-                    main.playOnAwake = false;
-                    main.simulationSpace = ParticleSystemSimulationSpace.World;
 #if QUEST
-                    main.startLifetimeMultiplier = Life;
+                    for (int i = 0; i < Slots; i++) slots[i] = Make("ArcheryVolleySparks " + i);
+                    system = slots[0];
 #else
-                    main.startLifetime = Life;
+                    system = Make("ArcheryVolleySparks");
 #endif
-                    main.startSize = Size;
-                    main.startSpeed = 0f;
-#if QUEST
-                    main.gravityModifierMultiplier = GravityModifier;
-#else
-                    main.gravityModifier = GravityModifier;
-#endif
-                    main.maxParticles = MaxParticles;
-                    ParticleSystem.EmissionModule emission = ps.emission;
-                    emission.enabled = false;
-                    ParticleSystem.ShapeModule shape = ps.shape;
-                    shape.enabled = false;
-                    ParticleSystem.ColorOverLifetimeModule fade = ps.colorOverLifetime;
-#if QUEST
-                    // ponytail: the Quest build's ColorOverLifetime has no setter for enabled, so sparks there end without fading
-#else
-                    fade.enabled = true;
-#endif
-                    var gradient = new Gradient();
-                    gradient.SetKeys(new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
-                                     new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(0f, 1f) });
-                    fade.color = new ParticleSystem.MinMaxGradient(gradient);
-                    ParticleSystemRenderer r = go.GetComponent<ParticleSystemRenderer>();
-                    r.renderMode = ParticleSystemRenderMode.Stretch;
-                    r.velocityScale = StretchVelocity;
-                    r.lengthScale = 1f;
-                    r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                    r.receiveShadows = false;
-                    ps.Play();
-                    system = ps;
                 }
                 string want = sparkMaterial.Value.Trim();
-                if (materialFor != want && Time.unscaledTime >= retryAt) ApplyMaterial(system, want);
+                if (materialFor != want && Time.unscaledTime >= retryAt) ApplyMaterial(system!, want);
                 return system;
+            }
+
+            static ParticleSystem Make(string name) {
+                var go = new GameObject(name);
+                UnityEngine.Object.DontDestroyOnLoad(go);
+                ParticleSystem ps = go.AddComponent<ParticleSystem>();
+                ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                ParticleSystem.MainModule main = ps.main;
+                main.loop = true;
+                main.playOnAwake = false;
+                main.simulationSpace = ParticleSystemSimulationSpace.World;
+#if QUEST
+                main.startLifetimeMultiplier = Life;
+#else
+                main.startLifetime = Life;
+#endif
+                main.startSize = Size;
+                main.startSpeed = 0f;
+#if QUEST
+                main.gravityModifierMultiplier = GravityModifier;
+#else
+                main.gravityModifier = GravityModifier;
+#endif
+                main.maxParticles = MaxParticles;
+                ParticleSystem.EmissionModule emission = ps.emission;
+                emission.enabled = false;
+                ParticleSystem.ShapeModule shape = ps.shape;
+                shape.enabled = false;
+                ParticleSystem.ColorOverLifetimeModule fade = ps.colorOverLifetime;
+#if QUEST
+                // Quest: the build's ColorOverLifetime has no setter for enabled (stripped), so the sparks there fade through
+                // their emitter's material instead: see Slot and Tick below.
+#else
+                fade.enabled = true;
+#endif
+                var gradient = new Gradient();
+                gradient.SetKeys(new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+                                 new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(0f, 1f) });
+                fade.color = new ParticleSystem.MinMaxGradient(gradient);
+                ParticleSystemRenderer r = go.GetComponent<ParticleSystemRenderer>();
+                r.renderMode = ParticleSystemRenderMode.Stretch;
+                r.velocityScale = StretchVelocity;
+                r.lengthScale = 1f;
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                r.receiveShadows = false;
+                ps.Play();
+                return ps;
             }
 
             // Found the way Fx.LogMaterialLookups finds 'WeaponTrail': the material of a loaded particle renderer, by name.
@@ -333,7 +449,11 @@ namespace BluesArcheryOverhaul {
 #endif
                     line = $"[Archery] Volley FX: particle material '{want}' NOT FOUND; sparks use the flat line material until it is (retried every {RetrySeconds:0} s)";
                 }
+#if QUEST
+                SlotMaterials(m);
+#else
                 ps.GetComponent<ParticleSystemRenderer>().sharedMaterial = m;
+#endif
                 if (line != lastLog) { lastLog = line; if (missing) MelonLogger.Warning(line); else if (Logs.Summary) MelonLogger.Msg(line); }
             }
 
@@ -348,6 +468,7 @@ namespace BluesArcheryOverhaul {
                 Vector3 axis = dir.sqrMagnitude > 1e-6f ? dir.normalized : Vector3.up;
                 float cone = Mathf.Tan(Mathf.Clamp(spread, 0f, 85f) * Mathf.Deg2Rad);
 #if QUEST
+                ps = Slot() ?? ps;
                 float size = Size * Mathf.Max(0f, sizeScale);   // the Quest build's EmitParams has no setters: the older Emit takes the same values
                 for (int i = 0; i < count; i++) {
                     Vector3 d = (axis + UnityEngine.Random.insideUnitSphere * cone).normalized;
