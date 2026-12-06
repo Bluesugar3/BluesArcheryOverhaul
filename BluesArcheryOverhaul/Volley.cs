@@ -627,6 +627,9 @@ namespace BluesArcheryOverhaul {
                 try { flight = Seek.Open(release, locks, shooter, local, arrow); cores = HomingValues.CoreCount(hv.CoreArrows); }
                 catch (Exception e) { MelonLogger.Error($"[Archery] Seek: opening arrow {release}'s homing failed; an ordinary volley: {e}"); homing = false; flight = null; }
             }
+            // 0.19.18 balance (the telemetry of 2026-12-05/06: 36% of Seeking Volley's damage was Ricochet's jumps, every homing ghost
+            // jumping from every lock it chained through): a homing release never ricochets, no ground skip and no jump, on every machine
+            if (homing) { rec.Ricochet = false; ricochet = false; }
             float seeker = homing ? Math.Max(0f, Paths.OrbNumbers.SeekerShare) : 1f;
             // the core's share: the real arrow's damage at the multiplier this release gives it (x1 for a multi-arrow main's volley)
             float realMultiplier = homing ? Resolver.RealArrowMultiplier(r, build, 1f, Tree.QuickMultiplier, Tree.ChargeMultiplier, Tree.ChargeDamageAt) ?? 1f : 1f;
