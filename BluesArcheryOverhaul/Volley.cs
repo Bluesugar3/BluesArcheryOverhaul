@@ -420,11 +420,15 @@ namespace BluesArcheryOverhaul {
             return null;
         }
 
-        /// <summary>H3 section 3: every bow string that exists, added when it wakes (BowString.Awake) and dropped when Unity has destroyed
-        /// it; seeded once with one scene search the first time it is asked (bows woken before the mod patched). Plus the string each
-        /// arrow was last seen nocked on (bounded).</summary>
+        /// <summary>H3 section 3: every bow string that exists, added when it wakes (BowString.Awake) and dropped once Unity has destroyed
+        /// it (at the next prune: when the set doubles, or when it is asked for); seeded once with one scene search the first time it
+        /// is asked (bows woken before the mod patched). Plus the string each arrow was last seen nocked on (bounded).</summary>
         internal static class BowRegistry {
-            static readonly List<BowString> bows = new List<BowString>();
+#if QUEST
+            static readonly HashSet<BowString> bows = new HashSet<BowString>(Il.ByPointer<BowString>());
+#else
+            static readonly HashSet<BowString> bows = new HashSet<BowString>();
+#endif
 #if QUEST
             static readonly Dictionary<BowString, Shooter?> shooters = new Dictionary<BowString, Shooter?>(Il.ByPointer<BowString>());
 #else
@@ -432,15 +436,25 @@ namespace BluesArcheryOverhaul {
 #endif
             static readonly Dictionary<uint, BowString> nocked = new Dictionary<uint, BowString>();
             static bool seeded;
+            static int pruneAt = PruneMin;
+            const int PruneMin = 64;
             static readonly int TSeed = Timing.Section("scene Volley.BowRegistry seed (once, FindObjectsOfType<BowString>)");
 
-#if QUEST
-            internal static void Add(BowString bs) { if (bs != null && !Il.Has(bows, bs)) bows.Add(bs); }
-#else
-            internal static void Add(BowString bs) { if (bs != null && !bows.Contains(bs)) bows.Add(bs); }
-#endif
+            /// <summary>A set, so adding is not a scan of every string. Destroyed strings are dropped here too, not only when a volley
+            /// asks (All): the set is pruned each time it doubles, so it holds at most about twice the live strings between prunes,
+            /// and a destroyed bow's object graph is let go even on a server where nobody fires a volley.</summary>
+            internal static void Add(BowString bs) {
+                if (bs == null) return;
+                bows.Add(bs);
+                if (bows.Count >= pruneAt) Prune();
+            }
 
-            internal static List<BowString> All() {
+            static void Prune() {
+                bows.RemoveWhere(b => b == null);
+                pruneAt = Math.Max(PruneMin, bows.Count * 2);
+            }
+
+            internal static HashSet<BowString> All() {
                 if (!seeded) {
                     seeded = true;
                     using (Timing.Begin(TSeed))
@@ -448,7 +462,7 @@ namespace BluesArcheryOverhaul {
                         if (bs != null && bs.gameObject.scene.IsValid()) Add(bs);   // scene objects only, inactive ones too (not prefab assets)
                     if (Logs.Debug) MelonLogger.Msg($"[Archery] Volley: bow string registry seeded with {bows.Count} string(s)");
                 }
-                bows.RemoveAll(b => b == null);
+                Prune();
                 return bows;
             }
 
