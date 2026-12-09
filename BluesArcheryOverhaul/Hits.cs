@@ -4,6 +4,7 @@ using System.Reflection;
 using Alta.Chunks;
 using Alta.Global;
 using Alta.Impact;
+using Alta.Networking;
 using HarmonyLib;
 using MelonLoader;
 using UnityEngine;
@@ -46,7 +47,11 @@ namespace BluesArcheryOverhaul {
             CastAllCore(from, direction, maxDistance, into, a, b, c, null);
 
         // True when the hit belongs to one of the ignored transforms (the three, then the array): the old loop over one array.
-        static bool Ignored(Transform hit, Transform? a, Transform? b, Transform? c, Transform?[]? rest) {
+        // Also true for a loose or stuck arrow (its rigidbody carries an Arrow): a line or a homing arrow passes through it.
+        // Embedding the real arrow on one parented arrow to arrow; that stack in an empty quiver set the look of every arrow put in after.
+        static bool Ignored(in RaycastHit h, Transform? a, Transform? b, Transform? c, Transform?[]? rest) {
+            if (h.rigidbody != null && h.rigidbody.GetComponentInParent<Arrow>() != null) return true;
+            Transform hit = h.transform;
             if (a != null && hit.IsChildOf(a)) return true;
             if (b != null && hit.IsChildOf(b)) return true;
             if (c != null && hit.IsChildOf(c)) return true;
@@ -69,7 +74,7 @@ namespace BluesArcheryOverhaul {
             for (int i = 0; i < n; i++) {
                 RaycastHit h = buffer[i];
                 if (h.collider == null) continue;
-                if (!Ignored(h.transform, a, b, c, rest)) into.Add(h);
+                if (!Ignored(h, a, b, c, rest)) into.Add(h);
             }
             into.Sort(ByDistance);
         }
@@ -101,7 +106,7 @@ namespace BluesArcheryOverhaul {
             // Quest: every full cast costs a game-made array (Il.cs). Most casts hit nothing, or their nearest hit is the answer:
             // ask for that one hit first (no array) and take the full list only when the nearest must be passed over.
             if (!Physics.Raycast(from, direction.normalized, out RaycastHit nearest, maxDistance, Mask, QueryTriggerInteraction.Ignore)) return false;
-            if (nearest.collider != null && !Ignored(nearest.transform, a, b, c, rest) && !(pastShells && Seek.CreatureShell(nearest.collider))) { hit = nearest; return true; }
+            if (nearest.collider != null && !Ignored(nearest, a, b, c, rest) && !(pastShells && Seek.CreatureShell(nearest.collider))) { hit = nearest; return true; }
 #endif
             // A full buffer means hits were dropped in no particular order, and the nearest may be among them: grow and ask again.
             int n;
@@ -115,7 +120,7 @@ namespace BluesArcheryOverhaul {
             for (int i = 0; i < n; i++) {
                 RaycastHit h = buffer[i];
                 if (h.collider == null || h.distance >= best) continue;
-                if (Ignored(h.transform, a, b, c, rest)) continue;
+                if (Ignored(h, a, b, c, rest)) continue;
                 if (pastShells && Seek.CreatureShell(h.collider)) continue;
                 best = h.distance;
                 hit = h;
