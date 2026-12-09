@@ -207,9 +207,9 @@ namespace BluesArcheryOverhaul {
             return t == "refuse";
         }
 
-        /// <summary>[Join] AnswerSeconds held to 1..60; a broken number is 5.</summary>
+        /// <summary>[Join] AnswerSeconds held to 1..60; a broken number is 30.</summary>
         public static float AnswerSeconds(float setting) =>
-            float.IsNaN(setting) || float.IsInfinity(setting) ? 5f : setting < 1f ? 1f : setting > 60f ? 60f : setting;
+            float.IsNaN(setting) || float.IsInfinity(setting) ? 30f : setting < 1f ? 1f : setting > 60f ? 60f : setting;
 
         /// <summary><paramref name="hello"/> null: the joining game did not answer. The wire number is judged before the settings.</summary>
         public static JoinVerdict Decide(JoinHello? hello, int serverWire, ModVersion serverVersion, uint serverCheck,
