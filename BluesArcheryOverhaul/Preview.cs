@@ -144,6 +144,12 @@ namespace BluesArcheryOverhaul {
                 // H1: a multi-arrow main practises it with any volley released while it is held (Volley.Launch); it does nothing
                 // for any other main path, so there any shot does (an orb must always be practisable)
                 case Orb.SeekingVolley: return main == MainPath.Multi ? PracticeBy.OwnAction : PracticeBy.AnyShot;
+                // Volley, Full Volley and Burst run on the mod's Volley skill, which has no practice link (VolleySkill: trigger 0), so
+                // the game can never mark them: only a practice from before the mod counted, and a never-tried orb could not be bought
+                // (Blue, 2026-12-08: Volley re-bought, then Full Volley could not be taken). Any shot while held practises them.
+                case Orb.Volley:
+                case Orb.FullVolley:
+                case Orb.Burst: return PracticeBy.AnyShot;
                 default: return Array.IndexOf(NewOrbs.All, orb) >= 0 ? PracticeBy.AnyShot : PracticeBy.Game;
             }
         }
